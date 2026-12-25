@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Living World Simulator</title>
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#14231c;--panel:#1d3327;--line:#3b5a45;--text:#e8efd9;--gold:#e3b341;--bad:#ff9b85}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{display:grid;grid-template:auto 1fr/1fr 270px;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 24px;align-items:center;padding:10px 16px;border-bottom:3px solid var(--line)}
+h1,#clock{font-family:'Pixelify Sans',monospace}
+h1{font-size:20px}
+#clock{font-size:18px;color:var(--gold)}
+main{position:relative;min-height:0;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;touch-action:none;cursor:grab}
+aside{background:var(--panel);border-left:3px solid var(--line);padding:16px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+input,select,button{font:inherit;padding:8px;width:100%;background:var(--bg);color:var(--text);border:2px solid var(--line)}
+button{cursor:pointer;margin-top:6px}
+button:hover,:focus-visible{border-color:var(--gold);outline:none}
+#msg{color:var(--bad)}
+#tile{white-space:pre-line}
+[hidden]{display:none!important}
+@media(max-width:700px){body{grid-template:auto 1fr auto/1fr}aside{border:0;max-height:35vh}}
+</style>
+</head>
+<body>
+<header><h1>Living World</h1><span id="clock">Memuat dunia…</span><span id="status"></span></header>
+<main><canvas id="map" aria-label="Peta dunia"></canvas></main>
+<aside>
+  <div id="login"><input id="pass" type="password" placeholder="Kata sandi Dewa" aria-label="Kata sandi Dewa"><button id="enter">Masuk sebagai Dewa</button></div>
+  <div id="god" hidden>
+    <button id="start">Mulai / lanjutkan</button><button id="pause">Jeda</button>
+    <label>Kecepatan<select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>5</option><option>10</option><option>50</option></select></label>
+  </div>
+  <p id="msg" role="alert"></p>
+  <p id="tile">Klik peta untuk melihat detail tile. Geser untuk berpindah, gulir atau cubit untuk zoom.</p>
+</aside>
+<script>
+const API_URL = "https://script.google.com/macros/s/AKfycbwe1-i3i8zwS3l1Eu5fS7w8RWLTqvkEAsNQ2AdHRfF-mREI68tBrNxEq8n0JT9oeH_A/exec";
+const $ = id => document.getElementById(id);
+let world = null, sim = 0, syncedAt = 0, status = '', speed = 1;
+let token = sessionStorage.getItem('lw_token');
+
+/* ---------- API ---------- */
+async function api(body) {
+  const res = await fetch(body ? API_URL : API_URL + '?action=snapshot',
+    body ? { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) } : {});
+  if (!res.ok) throw new Error('Server menjawab ' + res.status);
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error);
+  return json.data;
+}
+function apply(d) {
+  const first = !world;
+  world = d.world; sim = d.simNow; syncedAt = Date.now(); status = d.status; speed = d.speed;
+  $('speed').value = String(speed);
+  $('status').textContent = { running: 'Berjalan ' + speed + 'x', paused: 'Dijeda', stopped: 'Belum dimulai' }[status];
+  if (first) { cam.x = world.width * T / 2; cam.y = world.height * T / 2; draw(); }
+}
+async function refresh() {
+  if (API_URL.startsWith('URL_')) { $('msg').textContent = 'Isi API_URL di index.html dengan URL Web App Anda.'; return; }
+  try { apply(await api()); $('msg').textContent = ''; }
+  catch (e) { $('msg').textContent = 'Gagal memuat: ' + e.message; }
+}
+async function command(action, extra) {
+  $('msg').textContent = '';
+  const buttons = document.querySelectorAll('aside button, aside select');
+  buttons.forEach(b => b.disabled = true);
+  try {
+    const d = await api({ action, token, requestId: crypto.randomUUID(), ...extra });
+    if (action === 'login') { token = d.token; sessionStorage.setItem('lw_token', token); $('pass').value = ''; showGod(); }
+    else apply(d);
+  } catch (e) {
+    $('msg').textContent = e.message;
+    if (e.message.startsWith('Sesi')) { token = null; sessionStorage.removeItem('lw_token'); showGod(); }
+  }
+  buttons.forEach(b => b.disabled = false);
+}
+function showGod() { $('god').hidden = !token; $('login').hidden = !!token; }
+$('enter').onclick = () => command('login', { password: $('pass').value });
+$('pass').onkeydown = e => { if (e.key === 'Enter') $('enter').click(); };
+$('start').onclick = () => command('start');
+$('pause').onclick = () => command('pause');
+$('speed').onchange = () => command('speed', { speed: Number($('speed').value) });
+
+/* ---------- Waktu ---------- */
+setInterval(() => {
+  if (!world) return;
+  const t = sim + (status === 'running' ? (Date.now() - syncedAt) / 60000 * 2 * speed : 0);
+  const day = Math.floor(t / 1440), m = Math.floor(t % 1440), dy = day % world.daysPerYear;
+  const season = ['semi', 'panas', 'gugur', 'dingin'][Math.floor(dy / world.daysPerSeason) % 4];
+  const pad = n => String(n).padStart(2, '0');
+  $('clock').textContent = `Tahun ${Math.floor(day / world.daysPerYear) + 1}, musim ${season}, hari ${dy % world.daysPerSeason + 1}, ${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+}, 500);
+
+/* ---------- Pembangkit dunia (harus sama dengan server di Phase 2) ---------- */
+function hash(x, y, s) {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s | 0, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function noise(x, y, s) {
+  const i = Math.floor(x), j = Math.floor(y), u = (x - i) ** 2 * (3 - 2 * (x - i)), v = (y - j) ** 2 * (3 - 2 * (y - j));
+  const a = hash(i, j, s), b = hash(i + 1, j, s), c = hash(i, j + 1, s), d = hash(i + 1, j + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+const fbm = (x, y, s) => noise(x, y, s) * .57 + noise(x * 2, y * 2, s + 1) * .29 + noise(x * 4, y * 4, s + 2) * .14;
+const TYPES = {
+  water: ['Air', '#2f6f9f'], river: ['Sungai', '#4b95bd'], beach: ['Pantai', '#d9c98b'], sand: ['Pasir', '#c7ac6a'],
+  mountain: ['Pegunungan', '#8b8d88'], hill: ['Bukit', '#7f8c52'], dense: ['Hutan lebat', '#1f5233'],
+  forest: ['Hutan', '#38703c'], fertile: ['Tanah subur', '#8a7a3e'], grass: ['Padang rumput', '#76a64a']
+};
+function tileAt(x, y) {
+  const s = world.seed;
+  const height = fbm(x / 180, y / 180, s), wet = fbm(x / 90, y / 90, s + 10), temp = fbm(x / 300, y / 300, s + 20);
+  const river = Math.abs(fbm(x / 140, y / 140, s + 30) - .5);
+  let type = 'grass';
+  if (height < .36) type = 'water';
+  else if (height < .39) type = 'beach';
+  else if (height > .7) type = 'mountain';
+  else if (river < .01) type = 'river';
+  else if (height > .63) type = 'hill';
+  else if (river < .022) type = 'fertile';
+  else if (wet > .58) type = 'dense';
+  else if (wet > .4) type = 'forest';
+  else if (wet < .3) type = 'sand';
+  return { type, height, wet, temp };
+}
+
+/* ---------- Render chunk dan kamera ---------- */
+const T = 8, N = 32, SIZE = T * N, cache = new Map();
+const canvas = $('map'), ctx = canvas.getContext('2d'), cam = { x: 0, y: 0, z: 2 };
+let queued = false;
+function draw() { if (!queued) { queued = true; requestAnimationFrame(render); } }
+
+function buildChunk(cx, cy) {
+  const c = document.createElement('canvas'); c.width = c.height = SIZE;
+  const g = c.getContext('2d');
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const x = cx * N + i, y = cy * N + j, { type } = tileAt(x, y), px = i * T, py = j * T, r = hash(x, y, 99);
+    g.fillStyle = TYPES[type][1]; g.fillRect(px, py, T, T);
+    g.fillStyle = 'rgba(255,255,255,.13)'; g.fillRect(px + Math.floor(r * 6), py + Math.floor(r * 37) % 6, 2, 1);
+    if ((type === 'forest' && r < .55) || type === 'dense') {
+      g.fillStyle = '#4a3320'; g.fillRect(px + 3, py + 5, 2, 3);
+      g.fillStyle = r < .3 ? '#2c6a35' : '#174327'; g.fillRect(px + 1, py + 2, 6, 3); g.fillRect(px + 2, py, 4, 5);
+    } else if (type === 'mountain' && r < .35) {
+      g.fillStyle = '#e4e6df'; g.fillRect(px + 3, py + 1, 2, 2); g.fillStyle = '#62645f'; g.fillRect(px + 1, py + 3, 6, 4);
+    }
+  }
+  return c;
+}
+function render() {
+  queued = false;
+  if (!world) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  ctx.imageSmoothingEnabled = false; ctx.clearRect(0, 0, w, h);
+  const span = SIZE * cam.z, left = w / 2 - cam.x * cam.z, top = h / 2 - cam.y * cam.z;
+  let built = 0, missing = false;
+  for (let cy = Math.max(0, Math.floor(-top / span)); cy < world.height / N && top + cy * span < h; cy++)
+    for (let cx = Math.max(0, Math.floor(-left / span)); cx < world.width / N && left + cx * span < w; cx++) {
+      const key = cx + ',' + cy;
+      let img = cache.get(key);
+      if (!img) {
+        if (built >= 4) { missing = true; continue; }
+        img = buildChunk(cx, cy); built++;
+      }
+      cache.delete(key); cache.set(key, img);
+      ctx.drawImage(img, Math.floor(left + cx * span), Math.floor(top + cy * span), Math.ceil(span), Math.ceil(span));
+    }
+  while (cache.size > 300) cache.delete(cache.keys().next().value);
+  if (missing) draw();
+}
+
+const pointers = new Map(); let moved = 0;
+function zoom(f, px, py) {
+  const z = Math.min(8, Math.max(.5, cam.z * f)), dx = px - canvas.clientWidth / 2, dy = py - canvas.clientHeight / 2;
+  cam.x += dx / cam.z - dx / z; cam.y += dy / cam.z - dy / z; cam.z = z; draw();
+}
+canvas.onwheel = e => { e.preventDefault(); zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.offsetX, e.offsetY); };
+canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); if (!pointers.size) moved = 0; pointers.set(e.pointerId, e); };
+canvas.onpointermove = e => {
+  const old = pointers.get(e.pointerId); if (!old) return;
+  const dx = e.clientX - old.clientX, dy = e.clientY - old.clientY;
+  moved += Math.abs(dx) + Math.abs(dy);
+  const other = [...pointers.values()].find(p => p.pointerId !== e.pointerId);
+  pointers.set(e.pointerId, e);
+  if (other) {
+    const before = Math.hypot(old.clientX - other.clientX, old.clientY - other.clientY);
+    const after = Math.hypot(e.clientX - other.clientX, e.clientY - other.clientY);
+    const box = canvas.getBoundingClientRect();
+    moved = 99;
+    if (before) zoom(after / before, (e.clientX + other.clientX) / 2 - box.left, (e.clientY + other.clientY) / 2 - box.top);
+  } else { cam.x -= dx / cam.z; cam.y -= dy / cam.z; draw(); }
+};
+canvas.onpointercancel = e => pointers.delete(e.pointerId);
+canvas.onpointerup = e => {
+  pointers.delete(e.pointerId);
+  if (!world || moved > 6) return;
+  const x = Math.floor((cam.x + (e.offsetX - canvas.clientWidth / 2) / cam.z) / T);
+  const y = Math.floor((cam.y + (e.offsetY - canvas.clientHeight / 2) / cam.z) / T);
+  if (x < 0 || y < 0 || x >= world.width || y >= world.height) return;
+  const t = tileAt(x, y);
+  $('tile').textContent = `${TYPES[t.type][0]}\nKoordinat ${x}, ${y}\nKetinggian ${Math.round(t.height * 100)}\nKelembapan ${Math.round(t.wet * 100)}\nSuhu ${Math.round(10 + t.temp * 25)} °C`;
+};
+new ResizeObserver(draw).observe(canvas);
+showGod(); refresh(); setInterval(refresh, 30000);
+</script>
+</body>
+</html>
